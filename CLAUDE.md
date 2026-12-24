@@ -44,7 +44,7 @@ Responder en español, directo y conciso. El usuario no compila: el APK lo hace 
 - `lib/core/tae.dart` — WebView de taepocketplus.com; JS que junta celdas de todas las `<tr>`; `TaeAuto`.
 - `lib/core/charts.dart` — `Barras` y `Lineas` (fl_chart). `ui.dart` — `SelectorPeriodo`, `Dato(s)`, diálogos.
 - `lib/modules/*` — un módulo por carpeta, registrado en `lib/modules/registry.dart`.
-- `supabase/cuentas_v1.sql` = `lib/modules/tpvdark/sql.dart` (mantener iguales). `cuentas_v2.sql` agrega `banca_en_caja`, `cuentas_v3.sql` agrega `recogido(_txt)` (sql.dart = v1+v2+v3). Cambios nuevos: `cuentas_v4.sql`.
+- `supabase/cuentas_v1.sql` = `lib/modules/tpvdark/sql.dart` (mantener iguales). `cuentas_v2.sql` agrega `banca_en_caja`, `cuentas_v3.sql` agrega `recogido(_txt)` (sql.dart = v1 a v5). `cuentas_v4.sql` fotos, `cuentas_v5.sql` otras cuentas.
 - `assets/historico.json.gz` — Excel unidos (generado con `tool/excel_a_json.py <carpeta con los xlsx> salida.json`
   y luego gzip; quitar abonos con fecha futura). 7,067 días (2005-12-20 a 2026-10-24), 19,550 recargas, 227 nombres.
 
@@ -88,3 +88,19 @@ Responder en español, directo y conciso. El usuario no compila: el APK lo hace 
 - Sincronización (app 1.6): `Tpv._fotos()` al final de `respaldar()`. Tabla `cuentas_fotos(telefono, jpg base64, updated_at)`
   de supabase/cuentas_v4.sql. Solo la PC sube (las fotos nacen ahí); todos bajan. updated_at = fecha del archivo y al bajar
   se pone esa fecha al archivo, así no rebotan.
+
+## App 1.7 (24/dic/2026): otras cuentas, fotos de Drive y turno loco
+- **Otras cuentas** (`lib/modules/bolsas/`, tablas `bolsas` y `bolsas_mov`, base versión 5): dinero guardado aparte de Banca.
+  "Comida" viene hecha con id fijo `comida` y updated_at=1. tipo `guardar`/`sacar`; `de_banca`=1 mueve la Banca, 0 no.
+  `Db.aCuentas(despues, hasta)` = lo pasado de Banca entre dos días capturados; `calcular(..., aCuentas:)` lo resta de la Banca
+  de ayer, así la VENTA no cambia (tampoco con `banca_en_caja`). `dias` no tiene columnas nuevas. Un día `calc`=0 (Excel) no se mueve.
+  Respaldo: `cuentas_v5.sql`; si falta, lo demás sí se respalda y sale el aviso.
+- **Fotos de Drive** (`lib/core/fotos.dart`, solo PC): Vigilante 6.3 → `Mi unidad\Fotos recargas CuentasDark\Clientes\<tel>.jpg` →
+  `Db.dirFotos` → `cuentas_fotos` → celular. El Vigilante escribe, la app solo lee; si cambias la foto en Drive gana la tuya.
+  Ajustes > Fotos de clientes. kv `fotosDriveVistas` = firma (fecha|tamaño) de cada foto ya tomada.
+- Respaldo: vuelve a pedir los últimos 45 días (lo capturado sin internet en otro equipo sube con hora vieja y antes no llegaba);
+  la primera vez pide todo (kv `bajadoCompleto`). Toda consulta por páginas termina su `order` en una columna sin repetidos.
+- `sumNumbers`: "1,500" = 1500 (antes 1.5); "500,200" = 700. `lineasFaltantes` compara cantidades completas y cuenta repetidos.
+- Capturar día: aviso al salir sin guardar y doble toque protegido. `guardarNombre` ya no borra las notas.
+- `test/pantallas_test.dart` recorre la app en 360x800 y 1366x768; capturas: `CAPTURAS=<carpeta> FOTO=<jpg> flutter test test/pantallas_test.dart`.
+- Sin decidir con INU: con "Dejé la banca en caja", `gasto_banca` no se resta de la banca de ayer y la venta sale baja por esa cantidad.

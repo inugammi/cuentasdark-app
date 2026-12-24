@@ -4,6 +4,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:provider/provider.dart';
 
 import 'core/db.dart';
+import 'core/fotos.dart';
 import 'core/module.dart';
 import 'core/revision.dart';
 import 'core/settings.dart';
@@ -72,6 +73,7 @@ class _HomeState extends State<Home> {
     setState(() => cargando = null);
     avisarCambios();
     final s = context.read<Settings>();
+    if (await FotosDrive.traer(s) > 0) avisarCambios();
     final t = Tpv(s);
     if (s.autoSync && t.configurado) {
       try {

@@ -6,12 +6,14 @@ typedef Rec = Map<String, Object?>;
 double n(Object? v) => v is num ? v.toDouble() : double.tryParse('${v ?? ''}'.replaceAll(',', '')) ?? 0;
 
 /// Igual que la función SumNumbers del Excel: suma todos los números que aparecen en el texto.
-/// "500 comida, 427.5 tarjetas" -> 927.5
+/// "500 comida, 427.5 tarjetas" -> 927.5. "1,500 renta" son mil quinientos (antes se leía 1.5) y
+/// "500,200 comida" son dos cantidades pegadas (700).
 double sumNumbers(String? texto) {
   if (texto == null) return 0;
   var t = 0.0;
-  for (final m in RegExp(r'-?\d+(?:[.,]\d+)?').allMatches(texto)) {
-    t += double.tryParse(m.group(0)!.replaceAll(',', '.')) ?? 0;
+  for (final m in RegExp(r'-?\d{1,2}(?:,\d{3})+(?:\.\d+)?(?!\d)|-?\d+(?:\.\d+|,\d{1,2}(?!\d))?').allMatches(texto)) {
+    final x = m.group(0)!;
+    t += double.tryParse(RegExp(r',\d{3}').hasMatch(x) ? x.replaceAll(',', '') : x.replaceAll(',', '.')) ?? 0;
   }
   return t;
 }
@@ -28,29 +30,32 @@ double billetes(Rec d) {
 ///   Dia     = Billetes + Sencillo − Caja(ayer) + Gastos + Pagos − Cambio(ayer) − Ingresos
 ///   Banca   = Banca(ayer) − GastoBanca + Billetes + SencilloABillete − BilleteASencillo + OtrosIngresos − Cambio
 ///   SencTot = SencTot(ayer) − SencilloABillete − Caja + Sencillo + BilleteASencillo
+/// [aCuentas]: lo que se pasó de Banca a otras cuentas (Comida…) desde el día anterior; baja la Banca
+/// sin cambiar la venta.
 /// Devuelve una copia de [d] con venta, banca, sencillo_total, billetes y los totales de texto.
-Rec calcular(Rec d, Rec? ayer) {
+Rec calcular(Rec d, Rec? ayer, {double aCuentas = 0}) {
   final r = Map<String, Object?>.from(d);
   for (final k in ['ingresos', 'gastos', 'pagos', 'gasto_banca', 'otros_ingresos']) {
     final t = d['${k}_txt'] as String?;
     if (t != null && t.trim().isNotEmpty) r[k] = sumNumbers(t);
   }
   final a = ayer ?? const {};
+  final bancaAyer = n(a['banca']) - aCuentas;
   final contado = billetes(r);
   r['billetes'] = contado;
   // "Dejé la banca en caja": lo contado trae también la banca de ayer; se resta para sacar lo de hoy.
   // Lo recogido de la caja (TPVDark "Recoger dinero") es solo informativo: no entra en la cuenta.
-  final bil = contado - (n(r['banca_en_caja']) == 1 ? n(a['banca']) : 0);
+  final bil = contado - (n(r['banca_en_caja']) == 1 ? bancaAyer : 0);
   r['venta'] = bil + n(r['sencillo']) - n(a['caja']) + n(r['gastos']) + n(r['pagos']) - n(a['cambio']) - n(r['ingresos']);
-  r['banca'] = n(a['banca']) - n(r['gasto_banca']) + bil + n(r['sen_a_bil']) - n(r['bil_a_sen']) +
+  r['banca'] = bancaAyer - n(r['gasto_banca']) + bil + n(r['sen_a_bil']) - n(r['bil_a_sen']) +
       n(r['otros_ingresos']) - n(r['cambio']);
   r['sencillo_total'] = n(a['sencillo_total']) - n(r['sen_a_bil']) - n(r['caja']) + n(r['sencillo']) + n(r['bil_a_sen']);
   return r;
 }
 
 /// Billetes que entraron hoy (sin la banca de ayer si se dejó en caja).
-double billetesHoy(Rec d, Rec? ayer) =>
-    billetes(d) - (n(d['banca_en_caja']) == 1 ? n(ayer?['banca']) : 0);
+double billetesHoy(Rec d, Rec? ayer, {double aCuentas = 0}) =>
+    billetes(d) - (n(d['banca_en_caja']) == 1 ? n(ayer?['banca']) - aCuentas : 0);
 
 double totalGlobal(Rec d) => n(d['banca']) + n(d['sencillo_total']);
 
@@ -215,6 +220,20 @@ String? campoMovimiento(String tipo, String? categoria) => switch (tipo) {
       'RETIRO_FUERA_CAJA' => 'gasto_banca_txt',
       _ => null,
     };
+
+/// Renglones de [lineas] que todavía no están en [texto]. Compara cantidades completas ("50 coca" no es
+/// parte de "250 coca") y cuenta repetidos: dos retiros iguales necesitan dos renglones.
+List<String> lineasFaltantes(String texto, List<String> lineas) {
+  var t = texto;
+  final faltan = <int>{};
+  // Primero los más largos, para que "50 coca" no se tome el renglón de "50 coca light".
+  final orden = List.generate(lineas.length, (i) => i)..sort((a, b) => lineas[b].length.compareTo(lineas[a].length));
+  for (final i in orden) {
+    final m = RegExp('(?<![\\d.,])${RegExp.escape(lineas[i])}(?![\\wáéíóúñÁÉÍÓÚÑ]|[.,]\\d)').firstMatch(t);
+    m == null ? faltan.add(i) : t = t.replaceRange(m.start, m.end, ' ; ');
+  }
+  return [for (var i = 0; i < lineas.length; i++) if (faltan.contains(i)) lineas[i]];
+}
 
 /// Renglón de texto de un movimiento: "350 abono noe" (el número primero para que lo sume SumNumbers).
 String lineaMovimiento(Map<String, Object?> m) {

@@ -2,7 +2,7 @@ name: cuentasdark
 description: "Cuentas diarias de Ciber Dark: caja, recargas, clientes y artículos de TPVDark."
 publish_to: 'none'
 
-version: 1.5.0+7
+version: 1.7.0+9
 
 environment:
   sdk: ^3.13.7

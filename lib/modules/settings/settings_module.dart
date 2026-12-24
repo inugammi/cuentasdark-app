@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/db.dart';
+import '../../core/fotos.dart';
 import '../../core/module.dart';
 import '../../core/settings.dart';
 import '../../core/ui.dart';
@@ -22,6 +24,45 @@ class SettingsModule extends AppModule {
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
+
+  /// Fotos de clientes que el Vigilante deja en Google Drive (solo en la PC; al celular llegan con el respaldo).
+  List<Widget> _fotos(BuildContext context, Settings s) {
+    final dir = FotosDrive.carpeta(s);
+    return [
+      const SectionTitle('Fotos de clientes (Google Drive)'),
+      SwitchListTile(
+        title: const Text('Tomar las fotos de Google Drive'),
+        subtitle: const Text('Las deja el Vigilante al revisar las recargas. Si cambias una ahí, aquí también cambia.'),
+        value: s.fotosDrive,
+        onChanged: (v) => s.set('fotosDrive', v),
+      ),
+      ListTile(
+        title: const Text('Carpeta'),
+        subtitle: Text(dir?.path ??
+            (s.fotosDriveCarpeta.isEmpty
+                ? 'No la encontré. Abre Google Drive para escritorio, o toca para escribir dónde está.'
+                : 'No existe: ${s.fotosDriveCarpeta}')),
+        trailing: dir == null
+            ? null
+            : IconButton(tooltip: 'Abrir carpeta', icon: const Icon(Icons.folder_open), onPressed: () => launchUrl(Uri.file(dir.path))),
+        onTap: () async {
+          final t = await askText(context, 'Carpeta de las fotos',
+              initial: s.fotosDriveCarpeta, hint: r'Vacío = buscarla sola. Ej. G:\Mi unidad\Fotos recargas CuentasDark');
+          if (t != null) await s.set('fotosDriveCarpeta', t.replaceAll('"', '').trim());
+        },
+      ),
+      if (s.fotosDrive && dir != null)
+        ListTile(
+          leading: const Icon(Icons.photo_library),
+          title: const Text('Traer fotos ahora'),
+          onTap: () async {
+            final c = await FotosDrive.traer(s);
+            if (c > 0) avisarCambios();
+            if (context.mounted) toast(context, c == 0 ? 'No hay fotos nuevas.' : 'Listo: $c fotos nuevas o cambiadas.');
+          },
+        ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -71,6 +112,7 @@ class SettingsPage extends StatelessWidget {
           value: s.taeAuto,
           onChanged: (v) => s.set('taeAuto', v),
         ),
+        if (Db.esEscritorio) ..._fotos(context, s),
         const SectionTitle('Apariencia'),
         ListTile(
           title: const Text('Tema'),

@@ -4,7 +4,7 @@ import 'package:intl/intl.dart';
 import 'calc.dart';
 
 void toast(BuildContext c, String msg) =>
-    ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(msg)));
+    (ScaffoldMessenger.of(c)..hideCurrentSnackBar()).showSnackBar(SnackBar(content: Text(msg)));
 
 Future<bool> confirm(BuildContext c, String msg, {String ok = 'Sí'}) async =>
     await showDialog<bool>(

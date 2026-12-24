@@ -20,7 +20,10 @@ const camposDia = [
 const _textos = {'ingresos_txt', 'gastos_txt', 'pagos_txt', 'gasto_banca_txt', 'otros_ingresos_txt', 'notas', 'recogido_txt'};
 
 /// Tablas que se respaldan en Supabase (allá se llaman `cuentas_<tabla>`).
-const tablasRespaldo = {'dias': 'fecha', 'recargas': 'clave', 'nombres': 'telefono', 'abonos': 'id'};
+const tablasRespaldo = {
+  'dias': 'fecha', 'recargas': 'clave', 'nombres': 'telefono', 'abonos': 'id',
+  'bolsas': 'id', 'bolsas_mov': 'id', // al final: si falta cuentas_v5.sql, lo demás sí se respalda
+};
 
 /// Base de datos en el teléfono (funciona sin internet).
 /// Cada fila lleva `updated_at` (ms) y `synced` = 0 cuando falta subirla al respaldo.
@@ -39,7 +42,7 @@ class Db {
     return dir.path;
   }
 
-  /// Fotos de clientes (<teléfono>.jpg): las deja el Vigilante en la PC y el respaldo las pasa al celular.
+  /// Fotos de clientes (`<teléfono>.jpg`): las deja el Vigilante en la PC y el respaldo las pasa al celular.
   static String dirFotos = '';
 
   static bool get esEscritorio => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
@@ -53,11 +56,12 @@ class Db {
     dirFotos = p.join(ruta == null ? await carpeta() : p.dirname(ruta), 'fotos');
     _db = await openDatabase(
       ruta ?? p.join(await carpeta(), 'cuentasdark.db'),
-      version: 4,
+      version: 5,
       onCreate: (db, v) async {
         for (final s in _schema) {
           await db.execute(s);
         }
+        await _crearBolsas(db);
       },
       onUpgrade: (db, de, a) async {
         if (de < 2) await db.execute('ALTER TABLE dias ADD COLUMN banca_en_caja REAL');
@@ -69,6 +73,7 @@ class Db {
           await db.execute('ALTER TABLE tpv_mov ADD COLUMN fecha TEXT');
           await db.execute('ALTER TABLE tpv_mov ADD COLUMN usuario TEXT');
         }
+        if (de < 5) await _crearBolsas(db);
       },
     );
   }
@@ -78,6 +83,17 @@ class Db {
   /// Movimientos de caja de TPVDark (vista v_cuentas_dark_movimientos), para llenar el día solo.
   static const _tpvMov = 'CREATE TABLE tpv_mov(uuid TEXT PRIMARY KEY, dia TEXT, tipo TEXT, categoria TEXT, '
       'concepto TEXT, importe REAL, empleado TEXT, fecha TEXT, usuario TEXT)';
+
+  /// Otras cuentas donde se guarda dinero aparte de Banca (Comida…) y sus movimientos.
+  /// tipo: 'guardar' suma, 'sacar' resta. de_banca=1: el dinero salió de (o regresó a) Banca.
+  /// "Comida" nace igual en todos los equipos (mismo id, updated_at=1), así no se duplica al respaldar.
+  static Future<void> _crearBolsas(Database db) async {
+    await db.execute('CREATE TABLE bolsas(id TEXT PRIMARY KEY, nombre TEXT, orden INTEGER, $_sync)');
+    await db.execute('CREATE TABLE bolsas_mov(id TEXT PRIMARY KEY, fecha TEXT, bolsa TEXT, tipo TEXT, importe REAL, '
+        'de_banca INTEGER, concepto TEXT, creado INTEGER, $_sync)');
+    await db.execute('CREATE INDEX ix_bmov_fecha ON bolsas_mov(fecha)');
+    await db.insert('bolsas', {'id': 'comida', 'nombre': 'Comida', 'orden': 0, 'updated_at': 1, 'synced': 1});
+  }
 
   static final _schema = [
     'CREATE TABLE dias(fecha TEXT PRIMARY KEY, '
@@ -179,17 +195,89 @@ class Db {
   /// capturados en la app (los del Excel se quedan con su valor).
   static Future<void> guardarDia(Rec d) async {
     final fecha = d['fecha'] as String;
-    var ayer = await diaAnterior(fecha);
-    var actual = calcular(d, ayer)..['calc'] = 1;
+    final ayer = await diaAnterior(fecha);
+    final actual = calcular(d, ayer, aCuentas: await aCuentas(ayer?['fecha'] as String?, fecha))..['calc'] = 1;
     await _escribirDia(actual);
-    final siguientes = await _db.query('dias', where: 'fecha>? AND deleted=0', whereArgs: [fecha], orderBy: 'fecha');
+    await _recalcular(actual, await _db.query('dias', where: 'fecha>? AND deleted=0', whereArgs: [fecha], orderBy: 'fecha'));
+  }
+
+  /// Recalcula en cadena los días capturados en la app. Solo escribe los que cambian, para no pisar
+  /// con fecha nueva un día que otro equipo corrigió.
+  static Future<void> _recalcular(Rec? ayer, List<Rec> siguientes) async {
     for (final s in siguientes) {
       if (s['calc'] != 1) break;
-      ayer = actual;
-      actual = calcular(s, ayer);
-      await _escribirDia(actual);
+      final r = calcular(s, ayer, aCuentas: await aCuentas(ayer?['fecha'] as String?, s['fecha'] as String));
+      if (['venta', 'banca', 'sencillo_total'].any((k) => (n(r[k]) - n(s[k])).abs() > 0.004)) await _escribirDia(r);
+      ayer = r;
     }
   }
+
+  // ---------------- Otras cuentas (Comida…) ----------------
+  static const _signo = "CASE tipo WHEN 'guardar' THEN importe ELSE -importe END";
+
+  /// Lo que se pasó de Banca a otras cuentas (menos lo que regresó) después de [despues] y hasta [hasta].
+  static Future<double> aCuentas(String? despues, String hasta) async => despues == null
+      ? 0
+      : n((await _db.rawQuery(
+              'SELECT SUM($_signo) t FROM bolsas_mov WHERE deleted=0 AND de_banca=1 AND fecha>? AND fecha<=?',
+              [despues, hasta]))
+          .first['t']);
+
+  /// Cuentas con su saldo.
+  static Future<List<Rec>> bolsas() => _db.rawQuery(
+      'SELECT b.*, IFNULL((SELECT SUM($_signo) FROM bolsas_mov m WHERE m.bolsa=b.id AND m.deleted=0),0) saldo '
+      'FROM bolsas b WHERE b.deleted=0 ORDER BY b.orden, b.nombre');
+
+  static Future<List<Rec>> bolsasMov({String? bolsa, int limite = 300}) => _db.query('bolsas_mov',
+      where: 'deleted=0${bolsa == null ? '' : ' AND bolsa=?'}', whereArgs: [?bolsa], orderBy: 'fecha DESC, creado DESC', limit: limite);
+
+  /// Banca de hoy: la del último día capturado menos lo que se pasó después a otras cuentas.
+  static Future<(double, String?)> bancaActual() async {
+    final u = await diaAnterior('9999');
+    if (u == null) return (0.0, null);
+    final f = u['fecha'] as String;
+    return (n(u['banca']) - await aCuentas(f, '9999'), f);
+  }
+
+  static Future<void> guardarBolsa(String nombre, {String? id}) async {
+    final x = {'nombre': nombre, 'updated_at': now, 'synced': 0, 'deleted': 0};
+    if (id != null) {
+      await _db.update('bolsas', x, where: 'id=?', whereArgs: [id]);
+    } else {
+      await _db.insert('bolsas', {...x, 'id': newId(), 'orden': 1});
+    }
+  }
+
+  static Future<void> borrarBolsa(String id) =>
+      _db.update('bolsas', {'deleted': 1, 'updated_at': now, 'synced': 0}, where: 'id=?', whereArgs: [id]);
+
+  /// Guarda (o corrige, si trae `id`) un movimiento y ajusta la Banca de los días ya capturados.
+  /// Devuelve un mensaje si no se puede.
+  static Future<String?> guardarBolsaMov(Rec m) async {
+    if (n(m['importe']) <= 0) return 'Pon una cantidad mayor a cero.';
+    final id = m['id'] as String?;
+    final viejo = id == null ? null : (await _db.query('bolsas_mov', where: 'id=?', whereArgs: [id])).firstOrNull;
+    for (final x in [m, ?viejo]) {
+      final f = x['fecha'] as String;
+      if (n(x['de_banca']) != 1) continue;
+      final d = await _db.query('dias', where: 'fecha>=? AND deleted=0', whereArgs: [f], orderBy: 'fecha', limit: 1);
+      if (d.isNotEmpty && d.first['calc'] != 1) return 'Ese día viene del Excel y ya está cerrado: usa una fecha más reciente.';
+    }
+    await _db.insert(
+        'bolsas_mov',
+        {
+          'id': id ?? newId(), 'fecha': m['fecha'], 'bolsa': m['bolsa'], 'tipo': m['tipo'], 'importe': n(m['importe']),
+          'de_banca': n(m['de_banca']).toInt(), 'concepto': m['concepto'], 'creado': viejo?['creado'] ?? now,
+          'updated_at': now, 'synced': 0, 'deleted': n(m['deleted']).toInt(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace);
+    final fechas = [m['fecha'] as String, if (viejo != null) viejo['fecha'] as String]..sort();
+    await recalcularDesde(fechas.first);
+    return null;
+  }
+
+  static Future<void> recalcularDesde(String fecha) async => _recalcular(await diaAnterior(fecha),
+      await _db.query('dias', where: 'fecha>=? AND deleted=0', whereArgs: [fecha], orderBy: 'fecha'));
 
   static Future<void> _escribirDia(Rec d) async {
     final row = <String, Object?>{'fecha': d['fecha'], 'calc': d['calc'] ?? 1, 'updated_at': now, 'synced': 0, 'deleted': 0};
@@ -308,9 +396,13 @@ class Db {
     return {for (final x in r) x['f'] as String: (n(x['m']), (x['c'] as int?) ?? 0)};
   }
 
-  static Future<void> guardarNombre(String tel, String nombre) => _db.insert(
-      'nombres', {'telefono': tel, 'nombre': nombre, 'updated_at': now, 'synced': 0, 'deleted': nombre.isEmpty ? 1 : 0},
-      conflictAlgorithm: ConflictAlgorithm.replace);
+  static Future<void> guardarNombre(String tel, String nombre) async {
+    final x = {'nombre': nombre, 'updated_at': now, 'synced': 0, 'deleted': nombre.isEmpty ? 1 : 0};
+    // Se actualiza en vez de reemplazar: así no se borran las notas del cliente.
+    if (await _db.update('nombres', x, where: 'telefono=?', whereArgs: [tel]) == 0) {
+      await _db.insert('nombres', {...x, 'telefono': tel});
+    }
+  }
 
   static Future<void> borrarRecarga(String clave) =>
       _db.update('recargas', {'deleted': 1, 'synced': 0, 'updated_at': now}, where: 'clave=?', whereArgs: [clave]);

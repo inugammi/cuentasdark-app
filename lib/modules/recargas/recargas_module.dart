@@ -205,11 +205,12 @@ class _RecargasPageState extends State<RecargasPage> {
       return;
     }
     fecha = DateTime(fecha.year, fecha.month, fecha.day, fecha.hour, fecha.minute);
-    await Db.guardarRecargas([
+    final nuevas = await Db.guardarRecargas([
       {'fecha': fechaHora(fecha), 'compania': cia.text.trim().toUpperCase(), 'telefono': t, 'monto': n(monto.text),
        'folio': 'MANUAL-${Db.now}', 'proveedor': 'MANUAL'}
     ], 'manual');
     avisarCambios();
+    if (mounted) toast(context, nuevas > 0 ? 'Recarga guardada.' : 'Esa recarga ya estaba (mismo número y monto hace menos de 20 min).');
   }
 
   Future<void> _abono() async {

@@ -42,7 +42,9 @@ class _TpvdarkPageState extends State<TpvdarkPage> {
   @override
   void initState() {
     super.initState();
-    Db.kv('tpvUltima').then((v) => setState(() => ultima = v));
+    Db.kv('tpvUltima').then((v) {
+      if (mounted) setState(() => ultima = v);
+    });
   }
 
   Future<void> _guardar() async {
@@ -54,6 +56,7 @@ class _TpvdarkPageState extends State<TpvdarkPage> {
 
   Future<void> _hacer(Future<String> Function(Tpv t) f) async {
     await _guardar();
+    if (!mounted) return;
     setState(() => trabajando = true);
     try {
       final r = await f(Tpv(s));

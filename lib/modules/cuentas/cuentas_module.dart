@@ -7,6 +7,7 @@ import '../../core/db.dart';
 import '../../core/module.dart';
 import '../../core/settings.dart';
 import '../../core/ui.dart';
+import '../bolsas/bolsas_module.dart';
 import '../revision/revision_module.dart';
 import '../../core/revision.dart';
 import 'dia_page.dart';
@@ -54,6 +55,8 @@ class _CuentasPageState extends State<CuentasPage> {
   Map<String, double> tpv = {};
   String? aviso;
   int pendientes = 0;
+  List<Rec> cuentas = [];
+  double banca = 0;
 
   @override
   void initState() {
@@ -73,6 +76,8 @@ class _CuentasPageState extends State<CuentasPage> {
     final d = await Db.dias(iso(ini), iso(f));
     final t = await Db.raw.query('tpv_dia', where: 'fecha>=? AND fecha<?', whereArgs: [iso(ini), iso(f)]);
     final a = await Db.kv('taeAviso');
+    final c = await Db.bolsas();
+    final b = await Db.bancaActual();
     if (!mounted) return;
     final rev = await Vigilante.revisar(context.read<Settings>(), dias: 15);
     if (!mounted) return;
@@ -81,6 +86,8 @@ class _CuentasPageState extends State<CuentasPage> {
       dias = d;
       tpv = {for (final x in t) x['fecha'] as String: n(x['ventas'])};
       aviso = a;
+      cuentas = c;
+      banca = b.$1;
     });
   }
 
@@ -139,6 +146,16 @@ class _CuentasPageState extends State<CuentasPage> {
           Dato('Ingresos', money(total.ingresos)),
           Dato('Total PDV', money(total.pdv), sub: total.pdv != 0 ? 'Diferencia ${money(total.dif)}' : null),
         ]),
+        if (!s.disabledModules.contains('bolsas'))
+          ListTile(
+            leading: const Icon(Icons.savings),
+            title: Text('Banca ${money(banca)}'),
+            subtitle: Text(cuentas.isEmpty
+                ? 'Toca para guardar dinero en otras cuentas'
+                : cuentas.map((x) => '${x['nombre']} ${money(n(x['saldo']))}').join(' · ')),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const BolsasPage())).then((_) => _cargar()),
+          ),
         if (periodo == Periodo.dia) _detalleDia(porFecha[iso(ini)], s),
         if (periodo == Periodo.semana || periodo == Periodo.mes) ..._listaDias(porFecha),
         if (periodo == Periodo.anio) ..._listaMeses(s),

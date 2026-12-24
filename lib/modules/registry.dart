@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../core/module.dart';
 import '../core/settings.dart';
 import 'articulos/articulos_module.dart';
+import 'bolsas/bolsas_module.dart';
 import 'clientes/clientes_module.dart';
 import 'cuentas/cuentas_module.dart';
 import 'graficas/graficas_module.dart';
@@ -19,6 +20,7 @@ final List<AppModule> modules = [
   RecargasModule(),
   ClientesModule(),
   ArticulosModule(),
+  BolsasModule(),
   GraficasModule(),
   RevisionModule(),
   TpvdarkModule(),
