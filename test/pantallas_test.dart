@@ -28,6 +28,18 @@ void main() {
     }
   }
 
+  /// Espera a que se cumpla [listo] (una PC lenta, como la que arma el instalador, tarda más); máximo 20 s.
+  Future<void> hasta(WidgetTester t, Future<bool> Function() listo) async {
+    final reloj = Stopwatch()..start();
+    while (!(await t.runAsync(listo))! && reloj.elapsed.inSeconds < 20) {
+      await espera(t, 2);
+    }
+    await espera(t, 6); // que termine la animación
+  }
+
+  Future<void> ver(WidgetTester t, Finder f) => hasta(t, () async => f.evaluate().isNotEmpty);
+  Future<void> cerrado(WidgetTester t) => hasta(t, () async => find.byType(AlertDialog).evaluate().isEmpty);
+
   for (final (nom, ancho, alto) in [('telefono', 360.0, 800.0), ('pc', 1366.0, 768.0)]) {
     testWidgets('recorrido en $nom', (t) async {
       t.view.physicalSize = Size(ancho * 2, alto * 2);
@@ -77,16 +89,16 @@ void main() {
       }
 
       await t.pumpWidget(RepaintBoundary(key: clave, child: ChangeNotifierProvider.value(value: s, child: const App())));
-      await espera(t, 20);
+      await ver(t, find.textContaining('Comida \$0'));
       await foto('1_cuentas');
       expect(find.textContaining('Comida \$0'), findsOneWidget);
 
       // Guardar dinero en Comida
       final antes = (await t.runAsync(Db.bancaActual))!.$1;
       await t.tap(find.textContaining('Comida \$0'));
-      await espera(t);
+      await ver(t, find.text('Guardar dinero'));
       await t.tap(find.text('Guardar dinero'));
-      await espera(t);
+      await ver(t, find.byType(AlertDialog));
       await t.enterText(find.byType(TextField).first, '99999999');
       await espera(t, 2);
       expect(find.textContaining('Es más de lo que hay en Banca'), findsOneWidget);
@@ -97,25 +109,26 @@ void main() {
       final boton = find.widgetWithText(FilledButton, 'Guardar');
       await t.tap(boton);
       await t.tap(boton, warnIfMissed: false); // doble toque
-      await espera(t);
+      await cerrado(t);
       expect((await t.runAsync(Db.bolsasMov))!.length, 1);
       expect((await t.runAsync(Db.bancaActual))!.$1, antes - 500);
       // Otra cuenta y un gasto de Comida
       await t.tap(find.text('Cuenta'));
-      await espera(t);
+      await ver(t, find.byType(AlertDialog));
       await t.enterText(find.byType(TextField).last, 'Renta del local');
       await t.tap(find.text('Guardar').last);
-      await espera(t);
+      await cerrado(t);
+      await ver(t, find.text('Renta del local'));
       await t.tap(find.text('Sacar').first);
-      await espera(t);
+      await ver(t, find.byType(AlertDialog));
       await t.enterText(find.byType(TextField).first, '120');
       await espera(t, 2);
       await t.tap(find.widgetWithText(FilledButton, 'Sacar'));
-      await espera(t, 16);
+      await cerrado(t);
       expect(n((await t.runAsync(Db.bolsas))!.firstWhere((c) => c['id'] == 'comida')['saldo']), 380);
       // Quitar una cuenta que tiene dinero no se puede
       await t.tap(find.byType(PopupMenuButton<String>).first);
-      await espera(t);
+      await ver(t, find.text('Quitar cuenta'));
       await t.tap(find.text('Quitar cuenta'));
       await espera(t);
       expect((await t.runAsync(Db.bolsas))!.length, 2);
@@ -126,29 +139,29 @@ void main() {
 
       // Capturar hoy: escribir, salir sin querer, y guardar con doble toque
       await t.tap(find.text('Capturar hoy'));
-      await espera(t, 16);
+      await ver(t, find.text('Billetes de hoy'));
       await foto('4_dia');
       expect(find.textContaining('Pasado a otras cuentas: \$500'), findsOneWidget);
       await t.enterText(find.widgetWithText(TextField, '\$100'), '20');
       await espera(t, 2);
       await foto('4_dia');
       await t.binding.handlePopRoute();
-      await espera(t);
+      await ver(t, find.byType(AlertDialog));
       expect(find.textContaining('No has guardado este día'), findsOneWidget);
       await foto('5_salir_sin_guardar');
       await t.tap(find.text('Cancelar'));
-      await espera(t);
+      await cerrado(t);
       await t.tap(find.text('Guardar'));
       await t.tap(find.byIcon(Icons.save).first, warnIfMissed: false);
-      await espera(t, 16);
+      await ver(t, find.text('Capturar hoy'));
       expect(find.text('Capturar hoy'), findsOneWidget); // regresó una sola pantalla
       expect((await t.runAsync(() => Db.dia(iso(DateTime.now()))))!['b100'], 20);
       // Abrir y salir sin cambios no pregunta
       await espera(t, 90);
       await t.tap(find.text('Capturar hoy'));
-      await espera(t, 16);
+      await ver(t, find.text('Billetes de hoy'));
       await t.binding.handlePopRoute();
-      await espera(t);
+      await ver(t, find.text('Capturar hoy'));
       expect(find.text('Capturar hoy'), findsOneWidget);
 
       // Los demás módulos abren sin errores
@@ -157,6 +170,7 @@ void main() {
         await espera(t);
         await foto('${i}_${m.toLowerCase().replaceAll('í', 'i')}');
         if (m == 'Clientes') {
+          await ver(t, find.textContaining('Doña'));
           await t.tap(find.textContaining('Doña').first);
           await espera(t);
           await foto('7b_cliente');
