@@ -100,4 +100,21 @@ void main() {
   test('una recarga fallida no cuenta', () {
     expect(filaRecarga(['1', 'Telcel', '50', '50', '9616683089', '1', '01 oct 2026, 07:26', 'Fallida']), isNull);
   });
+
+  test('cantidades con coma de miles', () {
+    expect(sumNumbers('1,500 renta, 40 tortilla'), 1540);
+    expect(sumNumbers('12,500.50 coca'), 12500.5);
+    expect(sumNumbers('500,200 comida'), 700);
+    expect(sumNumbers('427,5 tarjetas'), 427.5);
+    expect(sumNumbers('500 comida, 427.5 tarjetas'), 927.5);
+    expect(sumNumbers('300-50'), 250);
+  });
+
+  test('movimientos de caja que faltan: cantidad completa y repetidos', () {
+    expect(lineasFaltantes('250 coca', ['50 coca']), ['50 coca']);
+    expect(lineasFaltantes('50 coca', ['50 coca', '50 coca']), ['50 coca']);
+    expect(lineasFaltantes('50 coca light, 50 coca', ['50 coca', '50 coca light']), isEmpty);
+    expect(lineasFaltantes('', ['50 a', '20 b']), ['50 a', '20 b']);
+    expect(lineasFaltantes('50 abonoelectrico', ['50 abono']), ['50 abono']);
+  });
 }

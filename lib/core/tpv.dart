@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show max;
 
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
@@ -7,6 +8,7 @@ import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 
 import 'calc.dart';
 import 'db.dart';
+import 'fotos.dart';
 import 'revision.dart';
 import 'settings.dart';
 
@@ -45,7 +47,8 @@ class Tpv {
     return (jsonDecode(r.body) as List).cast<Map<String, dynamic>>();
   }
 
-  /// Supabase entrega máx. 1000 filas por consulta: pide por páginas.
+  /// Supabase entrega máx. 1000 filas por consulta: pide por páginas. El `order` de [ruta] debe terminar en
+  /// una columna sin repetidos; si no, entre página y página se repiten o se pierden filas.
   Future<List<Map<String, dynamic>>> _todo(String ruta) async {
     final out = <Map<String, dynamic>>[];
     for (var desde = 0;; desde += 1000) {
@@ -96,7 +99,7 @@ class Tpv {
         falta: 'schema_supabase_v1_35.sql de TPVDark');
     await paso('Respaldo de días', 'cuentas_dias?select=fecha,updated_at,banca_en_caja,recogido&order=updated_at.desc&limit=1', sub,
         falta: 'SQL de Cuentas Dark');
-    for (final t in ['recargas', 'nombres', 'abonos']) {
+    for (final t in ['recargas', 'nombres', 'abonos', 'fotos', 'bolsas', 'bolsas_mov']) {
       await paso('Respaldo de $t', 'cuentas_$t?select=updated_at&order=updated_at.desc&limit=1', sub, falta: 'SQL de Cuentas Dark');
     }
     var pendientes = 0;
@@ -118,7 +121,7 @@ class Tpv {
     } on _NoExiste {
       // Sin la vista de cuentas_v1.sql: se suman las ventas una por una.
       for (final v in await _todo('ventas?select=fecha,total&estado=neq.9&fecha=gte.${iso(desde)}T00:00:00'
-          '&fecha=lt.${iso(hasta)}T00:00:00&order=fecha')) {
+          '&fecha=lt.${iso(hasta)}T00:00:00&order=fecha,uuid')) {
         final f = (v['fecha'] as String).substring(0, 10);
         final a = dias[f] ?? (0.0, 0);
         dias[f] = (a.$1 + n(v['total']), a.$2 + 1);
@@ -146,12 +149,12 @@ class Tpv {
     }
 
     try {
-      for (final x in await _todo('v_articulos_dia?select=*&dia=gte.${iso(desde)}&dia=lt.${iso(hasta)}&order=dia')) {
+      for (final x in await _todo('v_articulos_dia?select=*&dia=gte.${iso(desde)}&dia=lt.${iso(hasta)}&order=dia,articulo')) {
         suma(x['dia'] as String, '${x['articulo'] ?? ''}', '${x['descripcion'] ?? ''}', n(x['cantidad']), n(x['total']));
       }
     } on _NoExiste {
       final ventas = await _todo('ventas?select=uuid,fecha&estado=neq.9&fecha=gte.${iso(desde)}T00:00:00'
-          '&fecha=lt.${iso(hasta)}T00:00:00&order=fecha');
+          '&fecha=lt.${iso(hasta)}T00:00:00&order=fecha,uuid');
       final dia = {for (final v in ventas) v['uuid'] as String: (v['fecha'] as String).substring(0, 10)};
       final ids = dia.keys.toList();
       for (var i = 0; i < ids.length; i += 80) {
@@ -178,7 +181,7 @@ class Tpv {
   Future<int> recargasCaja(DateTime desde) async {
     final lista = <Rec>[];
     for (final x in await _todo('recargas?select=fecha,compania,producto,telefono,monto,estado'
-        '&estado=eq.1&fecha=gte.${iso(desde)}T00:00:00&order=fecha')) {
+        '&estado=eq.1&fecha=gte.${iso(desde)}T00:00:00&order=fecha,uuid')) {
       final f = leerFecha((x['fecha'] as String).replaceFirst('T', ' '));
       final tel = telefono('${x['telefono'] ?? ''}');
       if (f == null || tel == null) continue;
@@ -199,7 +202,7 @@ class Tpv {
   /// Se reemplazan los días leídos para que un movimiento borrado en la caja también se quite aquí.
   Future<int> movimientosCaja(DateTime desde) async {
     const cols = 'uuid,dia,fecha,tipo_cuentas,categoria,concepto,importe,empleado_nombre';
-    final q = '&dia=gte.${iso(desde)}&order=fecha';
+    final q = '&dia=gte.${iso(desde)}&order=fecha,uuid';
     List<Map<String, dynamic>> filas;
     try {
       filas = await _todo('v_cuentas_dark_movimientos?select=$cols,usuario_nombre$q');
@@ -289,17 +292,35 @@ class Tpv {
   /// Baja lo que cambió en otro equipo (celular o PC) y sube lo que cambió en este.
   Future<String> respaldar() async {
     var subidos = 0, bajados = 0;
+    var faltaV5 = false;
+    String? recalcular;
     final h = await _h();
+    final completo = await Db.kv('bajadoCompleto') != null;
     for (final e in tablasRespaldo.entries) {
       final t = e.key;
       // Primero baja y luego sube: así un cambio más nuevo de otro equipo no se pisa con uno viejo de aquí.
-      final desde = int.tryParse(await Db.kv('bajado_$t') ?? '') ?? 0;
+      // Se vuelven a pedir los últimos días: lo que otro equipo capturó sin internet sube después con su
+      // hora vieja y antes nunca llegaba. La primera vez con esta versión se pide todo.
+      final desde = _desde(completo ? await Db.kv('bajado_$t') : null);
       final inicio = Db.now;
-      for (final x in await _todo('cuentas_$t?select=*&updated_at=gt.$desde&order=updated_at')) {
+      final List<Map<String, dynamic>> filas;
+      try {
+        filas = await _todo('cuentas_$t?select=*&updated_at=gt.$desde&order=updated_at,${e.value}');
+      } on _NoExiste {
+        if (!t.startsWith('bolsas')) rethrow;
+        faltaV5 = true; // falta cuentas_v5.sql: lo demás ya quedó respaldado
+        break;
+      }
+      for (final x in filas) {
         final local = await Db.raw.query(t, where: '${e.value}=?', whereArgs: [x[e.value]]);
         if (local.isNotEmpty && n(local.first['updated_at']) >= n(x['updated_at'])) continue;
         await Db.raw.insert(t, {...x, 'synced': 1}, conflictAlgorithm: ConflictAlgorithm.replace);
         bajados++;
+        if (t == 'bolsas_mov') {
+          for (final f in [x['fecha'], if (local.isNotEmpty) local.first['fecha']].whereType<String>()) {
+            if (recalcular == null || f.compareTo(recalcular) < 0) recalcular = f;
+          }
+        }
       }
       await Db.setKv('bajado_$t', '$inicio');
       while (true) {
@@ -321,20 +342,27 @@ class Tpv {
         subidos += lote.length;
       }
     }
-    return 'Respaldo: $subidos subidos, $bajados bajados${await _fotos()}';
+    await Db.setKv('bajadoCompleto', '1');
+    if (recalcular != null) await Db.recalcularDesde(recalcular);
+    return 'Respaldo: $subidos subidos, $bajados bajados${await _fotos()}'
+        '${faltaV5 ? '\nOtras cuentas (Comida): ejecuta supabase/cuentas_v5.sql (Más > TPVDark > Copiar SQL) para respaldarlas.' : ''}';
   }
+
+  /// Desde cuándo pedir cambios de otros equipos: 45 días antes de la última vez.
+  static int _desde(String? ultima) => max(0, (int.tryParse(ultima ?? '') ?? 0) - 45 * 86400000);
 
   /// Fotos de clientes (tabla cuentas_fotos, JPG en base64). Baja las nuevas de otro equipo y sube
   /// las de esta carpeta que cambiaron. updated_at = fecha del archivo, así no rebotan entre equipos.
   Future<String> _fotos() async {
     if (Db.dirFotos.isEmpty) return '';
     final dir = Directory(Db.dirFotos);
+    await FotosDrive.traer(s); // las que el Vigilante dejó en Google Drive (solo en la PC)
     var sub = 0, baj = 0;
     try {
       final h = await _h();
-      final desde = int.tryParse(await Db.kv('bajado_fotos') ?? '') ?? 0;
+      final desde = _desde(await Db.kv('bajado_fotos'));
       final inicio = Db.now;
-      for (final x in await _todo('cuentas_fotos?select=telefono,updated_at&updated_at=gt.$desde&order=updated_at')) {
+      for (final x in await _todo('cuentas_fotos?select=telefono,updated_at&updated_at=gt.$desde&order=updated_at,telefono')) {
         final tel = x['telefono'] as String;
         final t = n(x['updated_at']).toInt();
         final f = File(p.join(dir.path, '$tel.jpg'));
@@ -344,6 +372,7 @@ class Tpv {
         await dir.create(recursive: true);
         await f.writeAsBytes(base64Decode(r.first['jpg'] as String), flush: true);
         await f.setLastModified(DateTime.fromMillisecondsSinceEpoch(t));
+        FotosDrive.olvidar(f);
         baj++;
       }
       await Db.setKv('bajado_fotos', '$inicio');

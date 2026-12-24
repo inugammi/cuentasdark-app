@@ -52,6 +52,10 @@ class Settings extends ChangeNotifier {
   double get bonoAbono => _get('bonoAbono', 7.4); // % que te bonifica TAE Pocket al abonar saldo
   bool get diferenciaConRecargas => _get('diferenciaConRecargas', true);
 
+  // Fotos de clientes en Google Drive (las deja el Vigilante)
+  bool get fotosDrive => _get('fotosDrive', true);
+  String get fotosDriveCarpeta => _get('fotosDriveCarpeta', ''); // vacío = buscarla sola
+
   // Módulos desactivados
   List<String> get disabledModules => _p.getStringList('disabledModules') ?? const [];
 
@@ -65,6 +69,9 @@ class Settings extends ChangeNotifier {
         colorScheme: ColorScheme.fromSeed(seedColor: Color(seed), brightness: b),
         useMaterial3: true,
         scaffoldBackgroundColor: b == Brightness.dark && amoled ? Colors.black : null,
+        // Los avisos quedan arriba del botón principal: antes lo tapaban 4 segundos.
+        snackBarTheme: const SnackBarThemeData(
+            behavior: SnackBarBehavior.floating, insetPadding: EdgeInsets.fromLTRB(16, 0, 16, 84)),
         inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder(), isDense: true),
       );
 }

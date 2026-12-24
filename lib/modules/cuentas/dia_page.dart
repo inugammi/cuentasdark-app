@@ -9,6 +9,7 @@ import '../../core/module.dart';
 import '../../core/settings.dart';
 import '../../core/tpv.dart';
 import '../../core/ui.dart';
+import '../bolsas/bolsas_module.dart';
 
 /// Captura o corrige un día, igual que un renglón de Control Ciber.
 /// Los textos de ingresos/gastos/pagos se suman solos (como SumNumbers): "500 comida, 40 tortilla" = 540.
@@ -31,11 +32,36 @@ class _DiaPageState extends State<DiaPage> {
   var listo = false;
   var bancaEnCaja = false;
   List<Map<String, Object?>> movs = [];
+  double aCuentas = 0; // pasado de Banca a otras cuentas (Comida…) desde el último día capturado
+  var guardando = false;
+  Map<String, String> alAbrir = {};
+
+  /// ¿Hay algo escrito que se perdería al salir?
+  bool get _sucio =>
+      listo && (bancaEnCaja != (n(original['banca_en_caja']) == 1) || ctl.entries.any((e) => e.value.text != alAbrir[e.key]));
 
   @override
   void initState() {
     super.initState();
     _cargar();
+  }
+
+  @override
+  void dispose() {
+    for (final c in ctl.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _cargarCuentas() async =>
+      aCuentas = await Db.aCuentas(ayer?['fecha'] as String?, widget.fecha);
+
+  Future<void> _guardarEnCuenta() async {
+    if (!await moverDinero(context, tipo: 'guardar', fecha: widget.fecha)) return;
+    await _cargarCuentas();
+    avisarCambios();
+    if (mounted) setState(() {});
   }
 
   String _txt(Object? v) => v == null || n(v) == 0 ? '' : (n(v) % 1 == 0 ? n(v).toInt().toString() : '${n(v)}');
@@ -55,6 +81,7 @@ class _DiaPageState extends State<DiaPage> {
     }
     movs = await Db.raw.query('tpv_mov', where: 'dia=?', whereArgs: [widget.fecha], orderBy: 'rowid');
     ayer = await Db.diaAnterior(widget.fecha);
+    await _cargarCuentas();
     final t = await Db.raw.query('tpv_dia', where: 'fecha=?', whereArgs: [widget.fecha]);
     tpvVentas = t.isEmpty ? null : n(t.first['ventas']);
     recTae = (await Db.recargasPorDia(widget.fecha, iso(f.add(const Duration(days: 1)))))[widget.fecha];
@@ -78,10 +105,12 @@ class _DiaPageState extends State<DiaPage> {
       ctl['recargas']!.text = _txt(recTae!.$1 + s.cargoRecarga * recTae!.$2);
     }
     if (guardado == null) _ponerMovimientos();
+    if (!mounted) return;
+    alAbrir = {for (final e in ctl.entries) e.key: e.value.text};
     for (final c in ctl.values) {
       c.addListener(() => setState(() {}));
     }
-    if (mounted) setState(() => listo = true);
+    setState(() => listo = true);
   }
 
   /// Movimientos de TPVDark que todavía no están escritos en su renglón.
@@ -89,11 +118,12 @@ class _DiaPageState extends State<DiaPage> {
     final r = <String, List<String>>{};
     for (final m in movs) {
       final k = campoMovimiento('${m['tipo']}', m['categoria'] as String?);
-      final l = lineaMovimiento(m);
-      if (k == null || ctl[k]!.text.contains(l)) continue;
-      (r[k] ??= []).add(l);
+      if (k != null) (r[k] ??= []).add(lineaMovimiento(m));
     }
-    return r;
+    return {
+      for (final e in r.entries)
+        if (lineasFaltantes(ctl[e.key]!.text, e.value) case final f when f.isNotEmpty) e.key: f
+    };
   }
 
   void _ponerMovimientos() {
@@ -120,18 +150,29 @@ class _DiaPageState extends State<DiaPage> {
     }
     d['saldo'] = original['saldo'];
     d['banca_en_caja'] = bancaEnCaja ? 1 : 0;
-    return calcular(d, ayer);
+    return calcular(d, ayer, aCuentas: aCuentas);
   }
 
   Future<void> _guardar() async {
+    if (guardando) return; // doble toque
+    setState(() => guardando = true);
     final t = Tpv(context.read<Settings>());
     final nav = Navigator.of(context);
     final msg = ScaffoldMessenger.of(context);
-    await Db.guardarDia(_datos());
+    try {
+      await Db.guardarDia(_datos());
+    } catch (e) {
+      if (mounted) setState(() => guardando = false);
+      msg.showSnackBar(SnackBar(content: Text('No se guardó: $e'), duration: const Duration(seconds: 8)));
+      return;
+    }
     avisarCambios();
     // Se sube de una vez para que TPVDark tome mañana el fondo de caja (cambio + caja).
     nav.pop();
-    if (!t.configurado) return;
+    if (!t.configurado) {
+      msg.showSnackBar(const SnackBar(content: Text('Listo, se guardó el día.')));
+      return;
+    }
     try {
       await t.respaldar().timeout(const Duration(seconds: 20));
       msg.showSnackBar(const SnackBar(content: Text('Día subido: TPVDark ya lo ve ✅')));
@@ -220,6 +261,20 @@ class _DiaPageState extends State<DiaPage> {
     if (!listo) return Scaffold(appBar: AppBar(), body: const Center(child: CircularProgressIndicator()));
     final r = _datos();
     final esp = const SizedBox(height: 12);
+    return PopScope(
+      canPop: !_sucio || guardando,
+      onPopInvokedWithResult: (salio, _) async {
+        if (salio) return;
+        final nav = Navigator.of(context);
+        if (await confirm(context, 'No has guardado este día. ¿Salir y perder lo que escribiste?', ok: 'Salir sin guardar')) {
+          nav.pop();
+        }
+      },
+      child: _pantalla(context, s, f, r, esp),
+    );
+  }
+
+  Widget _pantalla(BuildContext context, Settings s, DateTime f, Rec r, Widget esp) {
     return Scaffold(
       appBar: AppBar(
         title: Text(toBeginningOfSentenceCase(DateFormat("EEEE d MMM yyyy", 'es').format(f))),
@@ -235,6 +290,7 @@ class _DiaPageState extends State<DiaPage> {
               Text(money(n(r['venta'])), style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
               Text('Banca ${money(n(r['banca']))} · Sencillo total ${money(n(r['sencillo_total']))}'),
               Text('Total global ${money(totalGlobal(r))}'),
+              if (aCuentas != 0) Text('Pasado a otras cuentas: ${money(aCuentas)} (ya restado de Banca)', textAlign: TextAlign.center),
               if (r['total_pdv'] != null)
                 Text('Diferencia vs PDV: ${money(diferencia(r, sumarRecargas: s.diferenciaConRecargas))}',
                     style: TextStyle(
@@ -254,13 +310,13 @@ class _DiaPageState extends State<DiaPage> {
         Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Text(bancaEnCaja
-                ? 'Contado ${money(n(r['billetes']))} · De hoy ${money(billetesHoy(r, ayer))}'
+                ? 'Contado ${money(n(r['billetes']))} · De hoy ${money(billetesHoy(r, ayer, aCuentas: aCuentas))}'
                 : 'Total billetes: ${money(n(r['billetes']))}')),
         if (movs.any((m) => m['tipo'] == 'RECOGIDA')) _recogido(),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Dejé la banca en caja (conté todo junto)'),
-          subtitle: Text('Se resta la banca de ayer: ${money(n(ayer?['banca']))}'),
+          subtitle: Text('Se resta la banca de ayer: ${money(n(ayer?['banca']) - aCuentas)}'),
           value: bancaEnCaja,
           onChanged: (v) => setState(() => bancaEnCaja = v),
         ),
@@ -277,7 +333,9 @@ class _DiaPageState extends State<DiaPage> {
         _texto('gastos_txt', 'Gastos', '500 comida, 40 tortilla'),
         esp,
         _texto('pagos_txt', 'Pagos a proveedores', '250 tio, 2010 coca'),
-        const SectionTitle('Banca'),
+        SectionTitle('Banca',
+            trailing: TextButton.icon(
+                onPressed: _guardarEnCuenta, icon: const Icon(Icons.savings), label: const Text('Guardar en otra cuenta'))),
         _texto('gasto_banca_txt', 'Gasto de banca', '300'),
         esp,
         _num('sen_a_bil', 'Sencillo a billete'),
@@ -307,7 +365,7 @@ class _DiaPageState extends State<DiaPage> {
         _texto('notas', 'Observaciones del día', ''),
       ]),
       floatingActionButton: FloatingActionButton.extended(
-          onPressed: _guardar, icon: const Icon(Icons.save), label: const Text('Guardar')),
+          onPressed: guardando ? null : _guardar, icon: const Icon(Icons.save), label: Text(guardando ? 'Guardando…' : 'Guardar')),
     );
   }
 }

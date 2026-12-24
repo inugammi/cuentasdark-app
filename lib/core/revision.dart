@@ -1,6 +1,7 @@
 import 'calc.dart';
 import 'db.dart';
 import 'settings.dart';
+import 'tae.dart' show hayWebView;
 
 /// Algo que el vigilante encontró y conviene revisar.
 class Aviso {
@@ -31,7 +32,9 @@ class Vigilante {
 
     // 1. Lecturas de hoy
     final tae = await Db.kv('taeUltima');
-    if (s.taeHistorial.isEmpty) {
+    if (!hayWebView) {
+      // En la PC la página se abre en el navegador: no hay lectura diaria que configurar.
+    } else if (s.taeHistorial.isEmpty) {
       out.add(const Aviso('TAE Pocket no está configurado',
           'En Recargas > 🌐 abre el historial y en ⋮ elige "Usar esta página para leer cada día".', nivel: 2));
     } else if (tae != iso(hoy)) {
